@@ -86,29 +86,49 @@
       const ctx = canvas.getContext("2d");
       const placeLabel = document.querySelector("#place");
       const tileSize = 64;
-      const mapColumns = 54;
-      const mapRows = 38;
-      const worldWidth = mapColumns * tileSize;
-      const worldHeight = mapRows * tileSize;
+      const chunkSize = 16;
+      const chunkWidth = chunkSize * tileSize;
+      const worldSeed = 41729;
       const keys = new Set();
-      const player = { x: worldWidth / 2, y: worldHeight / 2, speed: 210, facing: 1 };
+      const player = { x: 0, y: 0, speed: 210, facing: 1 };
       const camera = { x: 0, y: 0 };
+      const chunks = new Map();
       let screenWidth = window.innerWidth;
       let screenHeight = window.innerHeight;
       let lastTime = 0;
 
-      // A tiny seeded random number makes the map look varied but stay the same.
+      // Coordinate-based randomness keeps generated chunks consistent when revisited.
       function randomAt(x, y, seed = 0) {
-        const value = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453;
-        return value - Math.floor(value);
+        let value = Math.imul(x ^ seed, 0x45d9f3b);
+        value = Math.imul(value ^ y, 0x45d9f3b);
+        value = (value ^ (value >>> 16)) >>> 0;
+        return value / 4294967296;
       }
 
-      // Regions meet naturally: paths, forest, a rocky hill, and a sandy shore.
+      function smoothNoiseAt(x, y, scale, seed) {
+        const scaledX = x * scale;
+        const scaledY = y * scale;
+        const gridX = Math.floor(scaledX);
+        const gridY = Math.floor(scaledY);
+        const fractionX = scaledX - gridX;
+        const fractionY = scaledY - gridY;
+        const blendX = fractionX * fractionX * (3 - 2 * fractionX);
+        const blendY = fractionY * fractionY * (3 - 2 * fractionY);
+        const top = randomAt(gridX, gridY, seed) * (1 - blendX) +
+          randomAt(gridX + 1, gridY, seed) * blendX;
+        const bottom = randomAt(gridX, gridY + 1, seed) * (1 - blendX) +
+          randomAt(gridX + 1, gridY + 1, seed) * blendX;
+        return top * (1 - blendY) + bottom * blendY;
+      }
+
+      // Broad, smooth noise creates connected biomes instead of isolated tile patches.
       function regionAt(x, y) {
-        if (((x - 20) / 3.4) ** 2 + ((y - 19) / 2.4) ** 2 < 1) return "lake";
-        if (x > 34 && y > 18) return "beach";
-        if (x < 15 && y < 28) return "forest";
-        if (x > 15 && x < 36 && y < 8) return "highlands";
+        const elevation = smoothNoiseAt(x, y, 0.025, worldSeed + 11);
+        const moisture = smoothNoiseAt(x, y, 0.045, worldSeed + 23);
+        if (elevation < 0.29) return "lake";
+        if (elevation < 0.36) return "beach";
+        if (elevation > 0.74) return "highlands";
+        if (moisture > 0.57) return "forest";
         return "meadow";
       }
 
@@ -120,40 +140,79 @@
         lake: { name: "Bluewater Lake", grass: "#5daab1", shade: "#54a0a9" },
       };
 
-      // Build scenery once so movement and drawing stay simple and predictable.
-      const scenery = [];
-      const obstacles = [];
-      for (let y = 0; y < mapRows; y++) {
-        for (let x = 0; x < mapColumns; x++) {
-          const region = regionAt(x + 0.5, y + 0.5);
-          const roll = randomAt(x, y);
-          const tileX = x * tileSize;
-          const tileY = y * tileSize;
+      function generateChunk(chunkX, chunkY) {
+        const tiles = [];
+        const scenery = [];
+        const obstacles = [];
 
-          // A few winding paths make it easy to wander between areas.
-          const pathWiggle = Math.sin(y * 0.46) * 1.5;
-          const isPath = region !== "lake" && Math.abs(x - (25 + pathWiggle)) < 1.1;
-          if (isPath) continue;
+        for (let localY = 0; localY < chunkSize; localY++) {
+          for (let localX = 0; localX < chunkSize; localX++) {
+            const tileX = chunkX * chunkSize + localX;
+            const tileY = chunkY * chunkSize + localY;
+            const region = regionAt(tileX + 0.5, tileY + 0.5);
+            tiles.push(region);
 
-          const treeChance = region === "forest" ? 0.35 : region === "meadow" ? 0.075 : 0.025;
-          if (roll < treeChance && region !== "lake" && region !== "beach") {
-            const tree = {
-              type: "tree",
-              x: tileX + 15 + randomAt(x, y, 1) * 34,
-              y: tileY + 15 + randomAt(x, y, 2) * 34,
-              size: 0.82 + randomAt(x, y, 3) * 0.42,
-              color: randomAt(x, y, 4) > 0.5 ? "#39724b" : "#477f50",
-            };
-            scenery.push(tree);
-            obstacles.push({ x: tree.x, y: tree.y + 11 * tree.size, radius: 11 * tree.size });
-          } else if (roll < treeChance + 0.07 && region !== "lake") {
-            scenery.push({
-              type: region === "highlands" ? "rock" : "flower",
-              x: tileX + 12 + randomAt(x, y, 5) * 40,
-              y: tileY + 12 + randomAt(x, y, 6) * 40,
-              color: ["#f5d477", "#f0a6a6", "#f4eee0"][Math.floor(randomAt(x, y, 7) * 3)],
-            });
+            // Keep the starting point clear so the player never begins inside an obstacle.
+            if (Math.abs(tileX) <= 1 && Math.abs(tileY) <= 1) continue;
+
+            const roll = randomAt(tileX, tileY, worldSeed);
+            const treeChance = region === "forest" ? 0.35 : region === "meadow" ? 0.075 : 0.025;
+            const worldX = tileX * tileSize;
+            const worldY = tileY * tileSize;
+
+            if (roll < treeChance && region !== "lake" && region !== "beach") {
+              const tree = {
+                type: "tree",
+                x: worldX + 15 + randomAt(tileX, tileY, worldSeed + 1) * 34,
+                y: worldY + 15 + randomAt(tileX, tileY, worldSeed + 2) * 34,
+                size: 0.82 + randomAt(tileX, tileY, worldSeed + 3) * 0.42,
+                color: randomAt(tileX, tileY, worldSeed + 4) > 0.5 ? "#39724b" : "#477f50",
+              };
+              scenery.push(tree);
+              obstacles.push({ x: tree.x, y: tree.y + 11 * tree.size, radius: 11 * tree.size });
+            } else if (roll < treeChance + 0.07 && region !== "lake") {
+              scenery.push({
+                type: region === "highlands" ? "rock" : "flower",
+                x: worldX + 12 + randomAt(tileX, tileY, worldSeed + 5) * 40,
+                y: worldY + 12 + randomAt(tileX, tileY, worldSeed + 6) * 40,
+                color: ["#f5d477", "#f0a6a6", "#f4eee0"][
+                  Math.floor(randomAt(tileX, tileY, worldSeed + 7) * 3)
+                ],
+              });
+            }
           }
+        }
+
+        return { tiles, scenery, obstacles };
+      }
+
+      function getChunk(chunkX, chunkY) {
+        const key = `${chunkX},${chunkY}`;
+        if (!chunks.has(key)) chunks.set(key, generateChunk(chunkX, chunkY));
+        return chunks.get(key);
+      }
+
+      function loadNearbyChunks() {
+        const firstTileX = Math.floor(camera.x / tileSize);
+        const lastTileX = Math.ceil((camera.x + screenWidth) / tileSize);
+        const firstTileY = Math.floor(camera.y / tileSize);
+        const lastTileY = Math.ceil((camera.y + screenHeight) / tileSize);
+        const firstChunkX = Math.floor(firstTileX / chunkSize) - 1;
+        const lastChunkX = Math.floor(lastTileX / chunkSize) + 1;
+        const firstChunkY = Math.floor(firstTileY / chunkSize) - 1;
+        const lastChunkY = Math.floor(lastTileY / chunkSize) + 1;
+        const nearbyKeys = new Set();
+
+        for (let chunkY = firstChunkY; chunkY <= lastChunkY; chunkY++) {
+          for (let chunkX = firstChunkX; chunkX <= lastChunkX; chunkX++) {
+            const key = `${chunkX},${chunkY}`;
+            nearbyKeys.add(key);
+            getChunk(chunkX, chunkY);
+          }
+        }
+
+        for (const key of chunks.keys()) {
+          if (!nearbyKeys.has(key)) chunks.delete(key);
         }
       }
 
@@ -183,17 +242,22 @@
 
       function collidesAt(x, y) {
         const playerRadius = 11;
-        if (
-          x < playerRadius || y < playerRadius ||
-          x > worldWidth - playerRadius || y > worldHeight - playerRadius
-        ) return true;
+        const minChunkX = Math.floor((x - playerRadius) / chunkWidth);
+        const maxChunkX = Math.floor((x + playerRadius) / chunkWidth);
+        const minChunkY = Math.floor((y - playerRadius) / chunkWidth);
+        const maxChunkY = Math.floor((y + playerRadius) / chunkWidth);
 
-        return obstacles.some((obstacle) => {
-          const dx = x - obstacle.x;
-          const dy = y - obstacle.y;
-          const distance = playerRadius + obstacle.radius;
-          return dx * dx + dy * dy < distance * distance;
-        });
+        for (let chunkY = minChunkY; chunkY <= maxChunkY; chunkY++) {
+          for (let chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
+            for (const obstacle of getChunk(chunkX, chunkY).obstacles) {
+              const dx = x - obstacle.x;
+              const dy = y - obstacle.y;
+              const distance = playerRadius + obstacle.radius;
+              if (dx * dx + dy * dy < distance * distance) return true;
+            }
+          }
+        }
+        return false;
       }
 
       // Move one axis at a time so the player can slide along trees and rocks.
@@ -214,38 +278,45 @@
         if (!collidesAt(player.x + stepX, player.y)) player.x += stepX;
         if (!collidesAt(player.x, player.y + stepY)) player.y += stepY;
 
-        // Keep the character near the middle while clamping the view to the map.
-        camera.x = Math.max(0, Math.min(worldWidth - screenWidth, player.x - screenWidth / 2));
-        camera.y = Math.max(0, Math.min(worldHeight - screenHeight, player.y - screenHeight / 2));
+        camera.x = player.x - screenWidth / 2;
+        camera.y = player.y - screenHeight / 2;
+        loadNearbyChunks();
 
         const column = Math.floor(player.x / tileSize);
         const row = Math.floor(player.y / tileSize);
-        placeLabel.textContent = regions[regionAt(column, row)].name;
+        placeLabel.textContent = regions[regionAt(column + 0.5, row + 0.5)].name;
       }
 
       function drawMap() {
-        const firstColumn = Math.max(0, Math.floor(camera.x / tileSize));
-        const lastColumn = Math.min(mapColumns, Math.ceil((camera.x + screenWidth) / tileSize) + 1);
-        const firstRow = Math.max(0, Math.floor(camera.y / tileSize));
-        const lastRow = Math.min(mapRows, Math.ceil((camera.y + screenHeight) / tileSize) + 1);
+        const firstColumn = Math.floor(camera.x / tileSize);
+        const lastColumn = Math.ceil((camera.x + screenWidth) / tileSize) + 1;
+        const firstRow = Math.floor(camera.y / tileSize);
+        const lastRow = Math.ceil((camera.y + screenHeight) / tileSize) + 1;
 
-        // Only draw tiles that can be seen; the full world is much larger.
+        // Draw visible tiles from their generated chunks; unseen chunks stay unloaded.
         for (let y = firstRow; y < lastRow; y++) {
           for (let x = firstColumn; x < lastColumn; x++) {
-            const region = regions[regionAt(x + 0.5, y + 0.5)];
-            ctx.fillStyle = randomAt(x, y, 8) > 0.5 ? region.grass : region.shade;
+            const chunkX = Math.floor(x / chunkSize);
+            const chunkY = Math.floor(y / chunkSize);
+            const localX = ((x % chunkSize) + chunkSize) % chunkSize;
+            const localY = ((y % chunkSize) + chunkSize) % chunkSize;
+            const chunk = getChunk(chunkX, chunkY);
+            const region = regions[chunk.tiles[localY * chunkSize + localX]];
+            ctx.fillStyle = randomAt(x, y, worldSeed + 8) > 0.5 ? region.grass : region.shade;
             ctx.fillRect(x * tileSize - camera.x, y * tileSize - camera.y, tileSize + 1, tileSize + 1);
           }
         }
 
         // Trees are drawn first so the character can appear naturally in front.
-        for (const item of scenery) {
-          const x = item.x - camera.x;
-          const y = item.y - camera.y;
-          if (x < -40 || y < -50 || x > screenWidth + 40 || y > screenHeight + 50) continue;
-          if (item.type === "tree") drawTree(x, y, item);
-          else if (item.type === "rock") drawRock(x, y);
-          else drawFlower(x, y, item.color);
+        for (const chunk of chunks.values()) {
+          for (const item of chunk.scenery) {
+            const x = item.x - camera.x;
+            const y = item.y - camera.y;
+            if (x < -40 || y < -50 || x > screenWidth + 40 || y > screenHeight + 50) continue;
+            if (item.type === "tree") drawTree(x, y, item);
+            else if (item.type === "rock") drawRock(x, y);
+            else drawFlower(x, y, item.color);
+          }
         }
       }
 
