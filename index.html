@@ -56,6 +56,46 @@
         backdrop-filter: blur(8px);
       }
 
+      .inventory {
+        position: fixed;
+        left: 20px;
+        bottom: 20px;
+        padding: 12px 14px;
+        border: 1px solid #ffffff30;
+        border-radius: 12px;
+        background: #18251fce;
+        box-shadow: 0 8px 30px #0003;
+        backdrop-filter: blur(8px);
+        font-size: 13px;
+      }
+
+      .resources, .place-options {
+        display: flex;
+        gap: 8px;
+        margin-top: 8px;
+      }
+
+      #action-status {
+        display: block;
+        margin-top: 7px;
+        color: #d3e6a3;
+      }
+
+      .place-options button {
+        padding: 5px 8px;
+        border: 1px solid #ffffff50;
+        border-radius: 6px;
+        background: #ffffff15;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+
+      .place-options button[aria-pressed="true"] {
+        border-color: #d3e6a3;
+        background: #d3e6a326;
+      }
+
       kbd {
         padding: 2px 6px;
         border: 1px solid #ffffff50;
@@ -66,7 +106,10 @@
 
       @media (max-width: 520px) {
         .card { top: 12px; left: 12px; }
-        .help { right: 12px; bottom: 12px; font-size: 11px; }
+        .help { right: 12px; bottom: 12px; left: 12px; font-size: 11px; }
+        .inventory { left: 12px; bottom: 66px; font-size: 11px; }
+        .place-options { gap: 5px; }
+        .place-options button { padding: 4px 6px; }
       }
     </style>
   </head>
@@ -76,8 +119,20 @@
       <h1>Little World</h1>
       <div id="place">Sunny Meadow</div>
     </section>
+    <section class="inventory" aria-label="Inventory and building">
+      <strong>Inventory</strong>
+      <div class="resources">
+        <span id="wood-count">Wood: 0</span>
+        <span id="stone-count">Stone: 0</span>
+      </div>
+      <div class="place-options" aria-label="Select an item to place">
+        <button type="button" data-item="tree" aria-pressed="true">Tree (3 wood)</button>
+        <button type="button" data-item="rock" aria-pressed="false">Rock (2 stone)</button>
+      </div>
+      <small id="action-status" aria-live="polite">Gather materials, then build nearby.</small>
+    </section>
     <div class="help">
-      Move with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrow keys
+      Move <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> · Break: left-click · Place: right-click
     </div>
 
     <script>
@@ -85,6 +140,10 @@
       const canvas = document.querySelector("#world");
       const ctx = canvas.getContext("2d");
       const placeLabel = document.querySelector("#place");
+      const woodCount = document.querySelector("#wood-count");
+      const stoneCount = document.querySelector("#stone-count");
+      const actionStatus = document.querySelector("#action-status");
+      const placeButtons = document.querySelectorAll("[data-item]");
       const tileSize = 64;
       const chunkSize = 16;
       const chunkWidth = chunkSize * tileSize;
@@ -93,6 +152,9 @@
       const player = { x: 0, y: 0, speed: 210, facing: 1 };
       const camera = { x: 0, y: 0 };
       const chunks = new Map();
+      const worldEdits = new Map();
+      const inventory = { wood: 0, stone: 0 };
+      let selectedItem = "tree";
       let screenWidth = window.innerWidth;
       let screenHeight = window.innerHeight;
       let lastTime = 0;
@@ -151,6 +213,14 @@
             const tileY = chunkY * chunkSize + localY;
             const region = regionAt(tileX + 0.5, tileY + 0.5);
             tiles.push(region);
+            const id = `${tileX},${tileY}`;
+            const edit = worldEdits.get(id);
+            if (edit?.removed) continue;
+            if (edit?.placed) {
+              scenery.push(edit.placed);
+              addObstacleForItem(edit.placed, obstacles);
+              continue;
+            }
 
             // Keep the starting point clear so the player never begins inside an obstacle.
             if (Math.abs(tileX) <= 1 && Math.abs(tileY) <= 1) continue;
@@ -162,6 +232,7 @@
 
             if (roll < treeChance && region !== "lake" && region !== "beach") {
               const tree = {
+                id,
                 type: "tree",
                 x: worldX + 15 + randomAt(tileX, tileY, worldSeed + 1) * 34,
                 y: worldY + 15 + randomAt(tileX, tileY, worldSeed + 2) * 34,
@@ -169,21 +240,37 @@
                 color: randomAt(tileX, tileY, worldSeed + 4) > 0.5 ? "#39724b" : "#477f50",
               };
               scenery.push(tree);
-              obstacles.push({ x: tree.x, y: tree.y + 11 * tree.size, radius: 11 * tree.size });
+              addObstacleForItem(tree, obstacles);
             } else if (roll < treeChance + 0.07 && region !== "lake") {
-              scenery.push({
+              const item = {
+                id,
                 type: region === "highlands" ? "rock" : "flower",
                 x: worldX + 12 + randomAt(tileX, tileY, worldSeed + 5) * 40,
                 y: worldY + 12 + randomAt(tileX, tileY, worldSeed + 6) * 40,
                 color: ["#f5d477", "#f0a6a6", "#f4eee0"][
                   Math.floor(randomAt(tileX, tileY, worldSeed + 7) * 3)
                 ],
-              });
+              };
+              scenery.push(item);
+              addObstacleForItem(item, obstacles);
             }
           }
         }
 
         return { tiles, scenery, obstacles };
+      }
+
+      function addObstacleForItem(item, obstacles) {
+        if (item.type === "tree") {
+          obstacles.push({
+            id: item.id,
+            x: item.x,
+            y: item.y + 11 * item.size,
+            radius: 11 * item.size,
+          });
+        } else if (item.type === "rock" && item.solid) {
+          obstacles.push({ id: item.id, x: item.x, y: item.y, radius: 12 });
+        }
       }
 
       function getChunk(chunkX, chunkY) {
@@ -239,6 +326,131 @@
       });
       window.addEventListener("keyup", (event) => keys.delete(event.key.toLowerCase()));
       window.addEventListener("blur", () => keys.clear());
+
+      function updateInventoryDisplay() {
+        woodCount.textContent = `Wood: ${inventory.wood}`;
+        stoneCount.textContent = `Stone: ${inventory.stone}`;
+        for (const button of placeButtons) {
+          button.setAttribute("aria-pressed", String(button.dataset.item === selectedItem));
+        }
+      }
+
+      for (const button of placeButtons) {
+        button.addEventListener("click", () => {
+          selectedItem = button.dataset.item;
+          updateInventoryDisplay();
+          actionStatus.textContent = `Selected ${selectedItem} for placement.`;
+        });
+      }
+
+      function findClickedScenery(screenX, screenY) {
+        const worldX = screenX + camera.x;
+        const worldY = screenY + camera.y;
+        let target = null;
+        let closestDistance = Infinity;
+
+        for (const chunk of chunks.values()) {
+          for (const item of chunk.scenery) {
+            if (item.type !== "tree" && item.type !== "rock") continue;
+            const dx = worldX - item.x;
+            const dy = worldY - item.y;
+            const hitRadius = item.type === "tree" ? 27 * item.size : 17;
+            const distanceSquared = dx * dx + dy * dy;
+            if (distanceSquared <= hitRadius * hitRadius && distanceSquared < closestDistance) {
+              target = item;
+              closestDistance = distanceSquared;
+            }
+          }
+        }
+        return target;
+      }
+
+      function breakScenery(event) {
+        const item = findClickedScenery(event.clientX, event.clientY);
+        if (!item) {
+          actionStatus.textContent = "Click a tree or rock to break it.";
+          return;
+        }
+        if (Math.hypot(player.x - item.x, player.y - item.y) > tileSize * 1.4) {
+          actionStatus.textContent = "Move closer to break that.";
+          return;
+        }
+
+        const [tileX, tileY] = item.id.split(",").map(Number);
+        const chunk = getChunk(
+          Math.floor(tileX / chunkSize),
+          Math.floor(tileY / chunkSize),
+        );
+        chunk.scenery = chunk.scenery.filter((sceneryItem) => sceneryItem.id !== item.id);
+        chunk.obstacles = chunk.obstacles.filter((obstacle) => obstacle.id !== item.id);
+        worldEdits.set(item.id, { removed: true });
+
+        if (item.type === "tree") {
+          inventory.wood += 1;
+          actionStatus.textContent = "Collected 1 wood.";
+        } else {
+          inventory.stone += 1;
+          actionStatus.textContent = "Collected 1 stone.";
+        }
+        updateInventoryDisplay();
+      }
+
+      function placeScenery(event) {
+        const tileX = Math.floor((event.clientX + camera.x) / tileSize);
+        const tileY = Math.floor((event.clientY + camera.y) / tileSize);
+        const id = `${tileX},${tileY}`;
+        const worldX = tileX * tileSize + tileSize / 2;
+        const worldY = tileY * tileSize + tileSize / 2;
+
+        if (Math.hypot(player.x - worldX, player.y - worldY) > tileSize * 2) {
+          actionStatus.textContent = "Place items within two tiles of yourself.";
+          return;
+        }
+
+        const region = regionAt(tileX + 0.5, tileY + 0.5);
+        if (region === "lake" || (selectedItem === "tree" && region === "beach")) {
+          actionStatus.textContent = "That item cannot be placed on this terrain.";
+          return;
+        }
+
+        const chunk = getChunk(
+          Math.floor(tileX / chunkSize),
+          Math.floor(tileY / chunkSize),
+        );
+        if (chunk.scenery.some((item) => item.id === id)) {
+          actionStatus.textContent = "That tile is already occupied.";
+          return;
+        }
+        if (Math.hypot(player.x - worldX, player.y - worldY) < 38) {
+          actionStatus.textContent = "Move away from the tile before building there.";
+          return;
+        }
+
+        const cost = selectedItem === "tree" ? 3 : 2;
+        const material = selectedItem === "tree" ? "wood" : "stone";
+        if (inventory[material] < cost) {
+          actionStatus.textContent = `Need ${cost} ${material} to place a ${selectedItem}.`;
+          return;
+        }
+
+        const item = selectedItem === "tree"
+          ? { id, type: "tree", x: worldX, y: worldY, size: 0.95, color: "#39724b" }
+          : { id, type: "rock", x: worldX, y: worldY, solid: true };
+        inventory[material] -= cost;
+        worldEdits.set(id, { placed: item });
+        chunk.scenery.push(item);
+        addObstacleForItem(item, chunk.obstacles);
+        updateInventoryDisplay();
+        actionStatus.textContent = `Placed a ${selectedItem}.`;
+      }
+
+      canvas.addEventListener("click", (event) => {
+        if (event.button === 0) breakScenery(event);
+      });
+      canvas.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        placeScenery(event);
+      });
 
       function collidesAt(x, y) {
         const playerRadius = 11;
