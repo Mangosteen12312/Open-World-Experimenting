@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Little World</title>
+    <style>
+      * { box-sizing: border-box; }
+
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: #17251e;
+        color: #fffaf0;
+        font-family: system-ui, sans-serif;
+      }
+
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+
+      .card {
+        position: fixed;
+        top: 20px;
+        left: 20px;
+        padding: 14px 18px;
+        border: 1px solid #ffffff30;
+        border-radius: 14px;
+        background: #18251fce;
+        box-shadow: 0 8px 30px #0003;
+        backdrop-filter: blur(8px);
+      }
+
+      h1 {
+        margin: 0 0 3px;
+        font-size: 19px;
+      }
+
+      #place {
+        color: #d3e6a3;
+        font-size: 14px;
+      }
+
+      .help {
+        position: fixed;
+        right: 20px;
+        bottom: 20px;
+        padding: 11px 15px;
+        border: 1px solid #ffffff30;
+        border-radius: 12px;
+        background: #18251fce;
+        color: #fffaf0;
+        font-size: 13px;
+        backdrop-filter: blur(8px);
+      }
+
+      kbd {
+        padding: 2px 6px;
+        border: 1px solid #ffffff50;
+        border-radius: 5px;
+        background: #ffffff15;
+        font: inherit;
+      }
+
+      @media (max-width: 520px) {
+        .card { top: 12px; left: 12px; }
+        .help { right: 12px; bottom: 12px; font-size: 11px; }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="world" aria-label="A little world to explore"></canvas>
+    <section class="card">
+      <h1>Little World</h1>
+      <div id="place">Sunny Meadow</div>
+    </section>
+    <div class="help">
+      Move with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrow keys
+    </div>
+
+    <script>
+      // The whole game lives in this file, so there is nothing to install.
+      const canvas = document.querySelector("#world");
+      const ctx = canvas.getContext("2d");
+      const placeLabel = document.querySelector("#place");
+      const tileSize = 64;
+      const mapColumns = 54;
+      const mapRows = 38;
+      const worldWidth = mapColumns * tileSize;
+      const worldHeight = mapRows * tileSize;
+      const keys = new Set();
+      const player = { x: worldWidth / 2, y: worldHeight / 2, speed: 210, facing: 1 };
+      const camera = { x: 0, y: 0 };
+      let screenWidth = window.innerWidth;
+      let screenHeight = window.innerHeight;
+      let lastTime = 0;
+
+      // A tiny seeded random number makes the map look varied but stay the same.
+      function randomAt(x, y, seed = 0) {
+        const value = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453;
+        return value - Math.floor(value);
+      }
+
+      // Regions meet naturally: paths, forest, a rocky hill, and a sandy shore.
+      function regionAt(x, y) {
+        if (((x - 20) / 3.4) ** 2 + ((y - 19) / 2.4) ** 2 < 1) return "lake";
+        if (x > 34 && y > 18) return "beach";
+        if (x < 15 && y < 28) return "forest";
+        if (x > 15 && x < 36 && y < 8) return "highlands";
+        return "meadow";
+      }
+
+      const regions = {
+        meadow: { name: "Sunny Meadow", grass: "#8ebd68", shade: "#82b45f" },
+        forest: { name: "Whispering Woods", grass: "#56865a", shade: "#4d7e54" },
+        highlands: { name: "Quiet Highlands", grass: "#91a779", shade: "#839a6c" },
+        beach: { name: "Sandy Shore", grass: "#e5c783", shade: "#dbc078" },
+        lake: { name: "Bluewater Lake", grass: "#5daab1", shade: "#54a0a9" },
+      };
+
+      // Build scenery once so movement and drawing stay simple and predictable.
+      const scenery = [];
+      const obstacles = [];
+      for (let y = 0; y < mapRows; y++) {
+        for (let x = 0; x < mapColumns; x++) {
+          const region = regionAt(x + 0.5, y + 0.5);
+          const roll = randomAt(x, y);
+          const tileX = x * tileSize;
+          const tileY = y * tileSize;
+
+          // A few winding paths make it easy to wander between areas.
+          const pathWiggle = Math.sin(y * 0.46) * 1.5;
+          const isPath = region !== "lake" && Math.abs(x - (25 + pathWiggle)) < 1.1;
+          if (isPath) continue;
+
+          const treeChance = region === "forest" ? 0.35 : region === "meadow" ? 0.075 : 0.025;
+          if (roll < treeChance && region !== "lake" && region !== "beach") {
+            const tree = {
+              type: "tree",
+              x: tileX + 15 + randomAt(x, y, 1) * 34,
+              y: tileY + 15 + randomAt(x, y, 2) * 34,
+              size: 0.82 + randomAt(x, y, 3) * 0.42,
+              color: randomAt(x, y, 4) > 0.5 ? "#39724b" : "#477f50",
+            };
+            scenery.push(tree);
+            obstacles.push({ x: tree.x, y: tree.y + 11 * tree.size, radius: 11 * tree.size });
+          } else if (roll < treeChance + 0.07 && region !== "lake") {
+            scenery.push({
+              type: region === "highlands" ? "rock" : "flower",
+              x: tileX + 12 + randomAt(x, y, 5) * 40,
+              y: tileY + 12 + randomAt(x, y, 6) * 40,
+              color: ["#f5d477", "#f0a6a6", "#f4eee0"][Math.floor(randomAt(x, y, 7) * 3)],
+            });
+          }
+        }
+      }
+
+      // Resize the drawing buffer for sharp graphics on high-density screens.
+      function resize() {
+        const pixelRatio = window.devicePixelRatio || 1;
+        screenWidth = window.innerWidth;
+        screenHeight = window.innerHeight;
+        canvas.width = screenWidth * pixelRatio;
+        canvas.height = screenHeight * pixelRatio;
+        ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+      }
+
+      window.addEventListener("resize", resize);
+      resize();
+
+      // Remember held keys and stop the page scrolling when arrows are pressed.
+      window.addEventListener("keydown", (event) => {
+        const key = event.key.toLowerCase();
+        if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(key)) {
+          event.preventDefault();
+        }
+        keys.add(key);
+      });
+      window.addEventListener("keyup", (event) => keys.delete(event.key.toLowerCase()));
+      window.addEventListener("blur", () => keys.clear());
+
+      function collidesAt(x, y) {
+        const playerRadius = 11;
+        if (
+          x < playerRadius || y < playerRadius ||
+          x > worldWidth - playerRadius || y > worldHeight - playerRadius
+        ) return true;
+
+        return obstacles.some((obstacle) => {
+          const dx = x - obstacle.x;
+          const dy = y - obstacle.y;
+          const distance = playerRadius + obstacle.radius;
+          return dx * dx + dy * dy < distance * distance;
+        });
+      }
+
+      // Move one axis at a time so the player can slide along trees and rocks.
+      function update(deltaTime) {
+        let moveX = Number(keys.has("d") || keys.has("arrowright")) -
+          Number(keys.has("a") || keys.has("arrowleft"));
+        let moveY = Number(keys.has("s") || keys.has("arrowdown")) -
+          Number(keys.has("w") || keys.has("arrowup"));
+        const length = Math.hypot(moveX, moveY);
+        if (length > 0) {
+          moveX /= length;
+          moveY /= length;
+          if (moveX !== 0) player.facing = Math.sign(moveX);
+        }
+
+        const stepX = moveX * player.speed * deltaTime;
+        const stepY = moveY * player.speed * deltaTime;
+        if (!collidesAt(player.x + stepX, player.y)) player.x += stepX;
+        if (!collidesAt(player.x, player.y + stepY)) player.y += stepY;
+
+        // Keep the character near the middle while clamping the view to the map.
+        camera.x = Math.max(0, Math.min(worldWidth - screenWidth, player.x - screenWidth / 2));
+        camera.y = Math.max(0, Math.min(worldHeight - screenHeight, player.y - screenHeight / 2));
+
+        const column = Math.floor(player.x / tileSize);
+        const row = Math.floor(player.y / tileSize);
+        placeLabel.textContent = regions[regionAt(column, row)].name;
+      }
+
+      function drawMap() {
+        const firstColumn = Math.max(0, Math.floor(camera.x / tileSize));
+        const lastColumn = Math.min(mapColumns, Math.ceil((camera.x + screenWidth) / tileSize) + 1);
+        const firstRow = Math.max(0, Math.floor(camera.y / tileSize));
+        const lastRow = Math.min(mapRows, Math.ceil((camera.y + screenHeight) / tileSize) + 1);
+
+        // Only draw tiles that can be seen; the full world is much larger.
+        for (let y = firstRow; y < lastRow; y++) {
+          for (let x = firstColumn; x < lastColumn; x++) {
+            const region = regions[regionAt(x + 0.5, y + 0.5)];
+            ctx.fillStyle = randomAt(x, y, 8) > 0.5 ? region.grass : region.shade;
+            ctx.fillRect(x * tileSize - camera.x, y * tileSize - camera.y, tileSize + 1, tileSize + 1);
+          }
+        }
+
+        // Trees are drawn first so the character can appear naturally in front.
+        for (const item of scenery) {
+          const x = item.x - camera.x;
+          const y = item.y - camera.y;
+          if (x < -40 || y < -50 || x > screenWidth + 40 || y > screenHeight + 50) continue;
+          if (item.type === "tree") drawTree(x, y, item);
+          else if (item.type === "rock") drawRock(x, y);
+          else drawFlower(x, y, item.color);
+        }
+      }
+
+      function drawTree(x, y, tree) {
+        const size = tree.size;
+        ctx.fillStyle = "#263c2c55";
+        ctx.beginPath();
+        ctx.ellipse(x, y + 13 * size, 19 * size, 9 * size, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#79583b";
+        ctx.fillRect(x - 4 * size, y - 1 * size, 8 * size, 19 * size);
+        ctx.fillStyle = tree.color;
+        ctx.beginPath();
+        ctx.arc(x, y - 8 * size, 17 * size, 0, Math.PI * 2);
+        ctx.arc(x - 10 * size, y - 1 * size, 11 * size, 0, Math.PI * 2);
+        ctx.arc(x + 10 * size, y - 1 * size, 11 * size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      function drawRock(x, y) {
+        ctx.fillStyle = "#637265";
+        ctx.beginPath();
+        ctx.ellipse(x, y, 12, 8, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#9ca895";
+        ctx.beginPath();
+        ctx.ellipse(x - 3, y - 3, 5, 2, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      function drawFlower(x, y, color) {
+        ctx.fillStyle = "#477a49";
+        ctx.fillRect(x - 1, y - 3, 2, 8);
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(x, y - 4, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      function drawPlayer(time) {
+        const x = player.x - camera.x;
+        const walk = keys.size > 0 ? Math.sin(time / 75) * 2 : 0;
+        const y = player.y - camera.y;
+
+        // The small bob and shadow make the otherwise-simple character feel alive.
+        ctx.fillStyle = "#24322a55";
+        ctx.beginPath();
+        ctx.ellipse(x, y + 10, 12, 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#344d72";
+        ctx.beginPath();
+        ctx.ellipse(x, y + 3 + walk, 9, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#f3c99e";
+        ctx.beginPath();
+        ctx.arc(x, y - 7 + walk, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#4a352f";
+        ctx.beginPath();
+        ctx.arc(x + player.facing * 2, y - 9 + walk, 7, Math.PI, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#352c2a";
+        ctx.beginPath();
+        ctx.arc(x + player.facing * 3, y - 7 + walk, 1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      function frame(time) {
+        // Cap delta time so returning to a background tab never causes a jump.
+        const deltaTime = Math.min((time - lastTime) / 1000 || 0, 0.05);
+        lastTime = time;
+        update(deltaTime);
+        drawMap();
+        drawPlayer(time);
+        requestAnimationFrame(frame);
+      }
+
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>
