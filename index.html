@@ -183,17 +183,6 @@
         return top * (1 - blendY) + bottom * blendY;
       }
 
-      // Broad, smooth noise creates connected biomes instead of isolated tile patches.
-      function regionAt(x, y) {
-        const elevation = smoothNoiseAt(x, y, 0.025, worldSeed + 11);
-        const moisture = smoothNoiseAt(x, y, 0.045, worldSeed + 23);
-        if (elevation < 0.29) return "lake";
-        if (elevation < 0.36) return "beach";
-        if (elevation > 0.74) return "highlands";
-        if (moisture > 0.57) return "forest";
-        return "meadow";
-      }
-
       const regions = {
         meadow: { name: "Sunny Meadow", grass: "#8ebd68", shade: "#82b45f" },
         forest: { name: "Whispering Woods", grass: "#56865a", shade: "#4d7e54" },
@@ -202,17 +191,120 @@
         lake: { name: "Bluewater Lake", grass: "#5daab1", shade: "#54a0a9" },
       };
 
-      function generateChunk(chunkX, chunkY) {
+      // These ten recipes never change; world coordinates only choose and rotate them.
+      function createTemplate(templateId) {
         const tiles = [];
         const scenery = [];
+        const style = templateId % 5;
+
+        for (let y = 0; y < chunkSize; y++) {
+          for (let x = 0; x < chunkSize; x++) {
+            const field = smoothNoiseAt(x, y, 0.18, worldSeed + 100 + templateId);
+            let region = "meadow";
+            if (style === 0 && field > 0.76) region = "forest";
+            if (style === 1) region = field < 0.25 ? "meadow" : "forest";
+            if (style === 2) region = field > 0.7 ? "meadow" : "highlands";
+            if (style === 3) {
+              const distance = Math.hypot(x - 7.5, y - 7.5);
+              if (distance < 4.4 + field * 1.8) region = "lake";
+              else if (distance < 6.1 + field) region = "beach";
+            }
+            if (style === 4 && x + y > 19 + field * 5) {
+              region = x + y > 24 + field * 5 ? "lake" : "beach";
+            }
+
+            if (x === 0 || y === 0 || x === chunkSize - 1 || y === chunkSize - 1) {
+              region = "meadow";
+            }
+            tiles.push(region);
+
+            const roll = randomAt(x, y, worldSeed + 200 + templateId);
+            const treeChance = region === "forest" ? 0.2 : region === "meadow" ? 0.055 : 0.025;
+            if (region === "lake" || region === "beach") continue;
+
+            let item = null;
+            if (roll < treeChance) {
+              item = {
+                type: "tree",
+                size: 0.9 + randomAt(x, y, worldSeed + 210 + templateId) * 0.2,
+                color: randomAt(x, y, worldSeed + 220 + templateId) > 0.5 ? "#39724b" : "#477f50",
+              };
+            } else if (roll < treeChance + 0.035) {
+              item = region === "highlands"
+                ? { type: "rock" }
+                : {
+                  type: "flower",
+                  color: ["#f5d477", "#f0a6a6", "#f4eee0"][
+                    Math.floor(randomAt(x, y, worldSeed + 230 + templateId) * 3)
+                  ],
+                };
+            }
+
+            if (item) {
+              item.tileX = x;
+              item.tileY = y;
+              item.offsetX = 12 + randomAt(x, y, worldSeed + 240 + templateId) * 40;
+              item.offsetY = 12 + randomAt(x, y, worldSeed + 250 + templateId) * 40;
+              scenery.push(item);
+            }
+          }
+        }
+        return { tiles, scenery };
+      }
+
+      const templates = Array.from({ length: 10 }, (_, id) => createTemplate(id));
+
+      function getChunkPlacement(chunkX, chunkY) {
+        const strides = [1, 3, 7, 9];
+        const stride = strides[Math.floor(randomAt(0, chunkY, worldSeed + 302) * strides.length)];
+        const offset = Math.floor(randomAt(0, chunkY, worldSeed + 303) * templates.length);
+        const templateId = ((chunkX * stride + offset) % templates.length + templates.length) % templates.length;
+        return {
+          templateId,
+          rotation: Math.floor(randomAt(chunkX, chunkY, worldSeed + 301) * 4),
+        };
+      }
+
+      function templateCoordinates(localX, localY, rotation) {
+        if (rotation === 1) return { x: localY, y: chunkSize - 1 - localX };
+        if (rotation === 2) return { x: chunkSize - 1 - localX, y: chunkSize - 1 - localY };
+        if (rotation === 3) return { x: chunkSize - 1 - localY, y: localX };
+        return { x: localX, y: localY };
+      }
+
+      function rotatePoint(x, y, rotation) {
+        if (rotation === 1) return { x: chunkWidth - y, y: x };
+        if (rotation === 2) return { x: chunkWidth - x, y: chunkWidth - y };
+        if (rotation === 3) return { x: y, y: chunkWidth - x };
+        return { x, y };
+      }
+
+      function regionAt(tileX, tileY) {
+        const chunkX = Math.floor(tileX / chunkSize);
+        const chunkY = Math.floor(tileY / chunkSize);
+        const localX = ((tileX % chunkSize) + chunkSize) % chunkSize;
+        const localY = ((tileY % chunkSize) + chunkSize) % chunkSize;
+        const placement = getChunkPlacement(chunkX, chunkY);
+        const position = templateCoordinates(localX, localY, placement.rotation);
+        return templates[placement.templateId].tiles[position.y * chunkSize + position.x];
+      }
+
+      function generateChunk(chunkX, chunkY) {
+        const tiles = [];
+        const shades = [];
+        const scenery = [];
         const obstacles = [];
+        const placement = getChunkPlacement(chunkX, chunkY);
+        const template = templates[placement.templateId];
 
         for (let localY = 0; localY < chunkSize; localY++) {
           for (let localX = 0; localX < chunkSize; localX++) {
             const tileX = chunkX * chunkSize + localX;
             const tileY = chunkY * chunkSize + localY;
-            const region = regionAt(tileX + 0.5, tileY + 0.5);
+            const position = templateCoordinates(localX, localY, placement.rotation);
+            const region = template.tiles[position.y * chunkSize + position.x];
             tiles.push(region);
+            shades.push(randomAt(position.x, position.y, worldSeed + 8 + placement.templateId) > 0.5);
             const id = `${tileX},${tileY}`;
             const edit = worldEdits.get(id);
             if (edit?.removed) continue;
@@ -221,43 +313,33 @@
               addObstacleForItem(edit.placed, obstacles);
               continue;
             }
-
-            // Keep the starting point clear so the player never begins inside an obstacle.
-            if (Math.abs(tileX) <= 1 && Math.abs(tileY) <= 1) continue;
-
-            const roll = randomAt(tileX, tileY, worldSeed);
-            const treeChance = region === "forest" ? 0.35 : region === "meadow" ? 0.075 : 0.025;
-            const worldX = tileX * tileSize;
-            const worldY = tileY * tileSize;
-
-            if (roll < treeChance && region !== "lake" && region !== "beach") {
-              const tree = {
-                id,
-                type: "tree",
-                x: worldX + 15 + randomAt(tileX, tileY, worldSeed + 1) * 34,
-                y: worldY + 15 + randomAt(tileX, tileY, worldSeed + 2) * 34,
-                size: 0.82 + randomAt(tileX, tileY, worldSeed + 3) * 0.42,
-                color: randomAt(tileX, tileY, worldSeed + 4) > 0.5 ? "#39724b" : "#477f50",
-              };
-              scenery.push(tree);
-              addObstacleForItem(tree, obstacles);
-            } else if (roll < treeChance + 0.07 && region !== "lake") {
-              const item = {
-                id,
-                type: region === "highlands" ? "rock" : "flower",
-                x: worldX + 12 + randomAt(tileX, tileY, worldSeed + 5) * 40,
-                y: worldY + 12 + randomAt(tileX, tileY, worldSeed + 6) * 40,
-                color: ["#f5d477", "#f0a6a6", "#f4eee0"][
-                  Math.floor(randomAt(tileX, tileY, worldSeed + 7) * 3)
-                ],
-              };
-              scenery.push(item);
-              addObstacleForItem(item, obstacles);
-            }
           }
         }
 
-        return { tiles, scenery, obstacles };
+        for (const templateItem of template.scenery) {
+          const itemTile = templateCoordinates(templateItem.tileX, templateItem.tileY, placement.rotation);
+          const tileX = chunkX * chunkSize + itemTile.x;
+          const tileY = chunkY * chunkSize + itemTile.y;
+          if (Math.abs(tileX) <= 1 && Math.abs(tileY) <= 1) continue;
+          const id = `${tileX},${tileY}`;
+          if (worldEdits.has(id)) continue;
+
+          const localPoint = rotatePoint(
+            templateItem.tileX * tileSize + templateItem.offsetX,
+            templateItem.tileY * tileSize + templateItem.offsetY,
+            placement.rotation,
+          );
+          const item = {
+            ...templateItem,
+            id,
+            x: chunkX * chunkWidth + localPoint.x,
+            y: chunkY * chunkWidth + localPoint.y,
+          };
+          scenery.push(item);
+          addObstacleForItem(item, obstacles);
+        }
+
+        return { tiles, shades, scenery, obstacles };
       }
 
       function addObstacleForItem(item, obstacles) {
@@ -407,7 +489,7 @@
           return;
         }
 
-        const region = regionAt(tileX + 0.5, tileY + 0.5);
+        const region = regionAt(tileX, tileY);
         if (region === "lake" || (selectedItem === "tree" && region === "beach")) {
           actionStatus.textContent = "That item cannot be placed on this terrain.";
           return;
@@ -496,7 +578,7 @@
 
         const column = Math.floor(player.x / tileSize);
         const row = Math.floor(player.y / tileSize);
-        placeLabel.textContent = regions[regionAt(column + 0.5, row + 0.5)].name;
+        placeLabel.textContent = regions[regionAt(column, row)].name;
       }
 
       function drawMap() {
@@ -514,7 +596,7 @@
             const localY = ((y % chunkSize) + chunkSize) % chunkSize;
             const chunk = getChunk(chunkX, chunkY);
             const region = regions[chunk.tiles[localY * chunkSize + localX]];
-            ctx.fillStyle = randomAt(x, y, worldSeed + 8) > 0.5 ? region.grass : region.shade;
+            ctx.fillStyle = chunk.shades[localY * chunkSize + localX] ? region.grass : region.shade;
             ctx.fillRect(x * tileSize - camera.x, y * tileSize - camera.y, tileSize + 1, tileSize + 1);
           }
         }
